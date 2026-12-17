@@ -1,6 +1,6 @@
 # doveadm-mcp
 
-A stdio MCP server that gives an agent (e.g. Hermes) **mostly read-only** access to a Dovecot
+A stdio MCP server that gives an agent mostly read-only access to a Dovecot
 mail store through the [doveadm HTTP API](https://doc.dovecot.org/2.3/admin_manual/doveadm_http_api/).
 It uses the server-side full-text index, so search is fast and always in sync. That is the
 same as `doveadm search` / `doveadm fetch` on the mail server.
@@ -57,57 +57,6 @@ Reload Dovecot. Then check the endpoint and see which commands and parameters it
 curl -s -H "Authorization: X-Dovecot-API $(printf %s "$KEY" | base64)" https://mail.example:8080/doveadm/v1 | jq '.[].command'
 ```
 
-Firewall port 8080 so only the Hermes host can reach it.
-
-## Known server behaviours
-
-- **Virtual mailboxes are excluded by default.** A query that names no mailbox runs over every mailbox,
-  including virtual ones (`virtual/all`, `virtual/unread`). Those repeat real messages, and on at least
-  one server they fail FTS indexing (`FTS transaction commit failed`), which makes the whole doveadm
-  command fail. So `search` and `fetch` queries without a `mailbox` key are sent as
-  `NOT mailbox virtual/* ( <query> )`. doveadm never opens the excluded mailboxes. To search a
-  virtual mailbox, name it: `mailbox virtual/unread FROM alice`.
-- **No FTS debug tools.** `doveadm fts lookup` / `fts tokenize` are not exposed: they are only for
-  debugging, and on at least one server they crash the doveadm worker (`assertion failed:
-  (box->opened)`). Normal searches use the full-text index anyway: `BODY`/`TEXT` keys in
-  `search_messages` are answered by FTS.
-- **A mailbox name is not unique.** A server with several namespaces (or a secondary/shared
-  account) can expose more than one mailbox called `INBOX`; a name-based query only reaches one of
-  them. If the name-based lookup finds nothing, `get_message` looks up which mailboxes with that
-  name hold the uid. If exactly one does, it reads the message from there (`resolved_by:
-  mailbox_guid` in the result). If several do, those are different messages (uids are only
-  unique within one mailbox), so it returns an "ambiguous" error listing the GUIDs and does not
-  guess. Passing `mailbox_guid` (returned by `search_messages`) avoids all of this; prefer it.
-- **Dropped connections.** If the server closes the connection without responding, a read command
-  is retried once on a fresh connection, because a stale keep-alive connection fails the same way
-  as a crashed doveadm worker. If it fails again, the tool reports a probable worker crash. Write
-  commands are never retried.
-
-## Security model: read this
-
-The doveadm API key can run **any** doveadm command (expunge, mailbox delete, …). The read-only
-guarantee comes from this MCP server, not from Dovecot. It holds only while the agent cannot get
-the key itself. If Hermes has shell or file tools that can read `~/.hermes/.env` or the process
-environment, it could call the API directly.
-
-The stronger setup runs the MCP server **on the mail host** and starts it from Hermes over SSH,
-with a key that can only run that one command. The API then listens only on localhost, and the
-Hermes host never sees the API key:
-
-```sh
-# on the mail host: /home/mcp/run-doveadm-mcp (mode 700, owned by the mcp user)
-#!/bin/sh
-export DOVEADM_URL=http://127.0.0.1:8080/doveadm/v1
-export DOVEADM_API_KEY='<key>'
-export DOVEADM_USERS=jaj
-exec uv --directory /opt/doveadm-mcp run doveadm-mcp
-```
-
-```
-# /home/mcp/.ssh/authorized_keys
-command="/home/mcp/run-doveadm-mcp",restrict ssh-ed25519 AAAA… hermes
-```
-
 ## Hermes
 
 Hermes Agent supports stdio MCP servers natively (`~/.hermes/config.yaml`):
@@ -120,17 +69,8 @@ mcp_servers:
     env:
       DOVEADM_URL: "https://mail.example:8080/doveadm/v1"
       DOVEADM_API_KEY: "${DOVEADM_API_KEY}"   # from ~/.hermes/.env
-      DOVEADM_USERS: "jaj"
+      DOVEADM_USERS: "cool_user"
     timeout: 120
-```
-
-Or, with the SSH setup above:
-
-```yaml
-mcp_servers:
-  dovecot:
-    command: "ssh"
-    args: ["-T", "-i", "/home/hermes/.ssh/doveadm_mcp", "mcp@mail.example"]
 ```
 
 ## Development

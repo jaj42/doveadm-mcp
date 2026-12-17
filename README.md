@@ -13,7 +13,6 @@ same as `doveadm search` / `doveadm fetch` on the mail server.
 | `get_message(uid, mailbox \| mailbox_guid, part, offset)` | `fetch` | `text` = decoded headers + plain body + attachment list; `headers`; `raw`; paged |
 | `list_mailboxes(mask)` | `mailboxList` | |
 | `mailbox_status(mask, fields)` | `mailboxStatus` | messages, unseen, vsize, … |
-| `fts_lookup(mailbox, query)` / `fts_tokenize(text)` | `ftsLookup` / `ftsTokenize` | FTS debugging; `fts_lookup` needs one mailbox, no wildcards |
 | `sieve_list()` / `sieve_get(name)` | `sieveList` / `sieveGet` | |
 | `sieve_put`, `sieve_activate`, `sieve_deactivate` | `sievePut` … | **only with `DOVEADM_ALLOW_SIEVE_WRITE=1`** |
 
@@ -65,11 +64,13 @@ Firewall port 8080 so only the Hermes host can reach it.
 - **Virtual mailboxes are excluded by default.** A query that names no mailbox runs over every mailbox,
   including virtual ones (`virtual/all`, `virtual/unread`). Those repeat real messages, and on at least
   one server they fail FTS indexing (`FTS transaction commit failed`), which makes the whole doveadm
-  command fail. So `search`, `fetch` and `ftsLookup` queries without a `mailbox` key are sent as
+  command fail. So `search` and `fetch` queries without a `mailbox` key are sent as
   `NOT mailbox virtual/* ( <query> )`. doveadm never opens the excluded mailboxes. To search a
   virtual mailbox, name it: `mailbox virtual/unread FROM alice`.
-- **Unscoped `doveadm fts lookup` can panic** (`assertion failed: (box->opened)`), so `fts_lookup`
-  needs exactly one mailbox.
+- **No FTS debug tools.** `doveadm fts lookup` / `fts tokenize` are not exposed: they are only for
+  debugging, and on at least one server they crash the doveadm worker (`assertion failed:
+  (box->opened)`). Normal searches use the full-text index anyway: `BODY`/`TEXT` keys in
+  `search_messages` are answered by FTS.
 - **A mailbox name is not unique.** A server with several namespaces (or a secondary/shared
   account) can expose more than one mailbox called `INBOX`; a name-based query only reaches one of
   them. If the name-based lookup finds nothing, `get_message` looks up which mailboxes with that
@@ -77,12 +78,10 @@ Firewall port 8080 so only the Hermes host can reach it.
   mailbox_guid` in the result). If several do, those are different messages (uids are only
   unique within one mailbox), so it returns an "ambiguous" error listing the GUIDs and does not
   guess. Passing `mailbox_guid` (returned by `search_messages`) avoids all of this; prefer it.
-- **`ftsLookup` / `ftsTokenize` can kill the doveadm worker.** On at least one production server the
-  HTTP API advertises both commands but closes the connection without responding. A read command
-  whose connection drops is retried once on a fresh connection, because a stale keep-alive
-  connection fails the same way. If it fails again, the tool reports a probable worker crash.
-  Write commands are never retried. The full-text *index* itself is fine, so `search_messages`
-  with `BODY`/`TEXT` still works.
+- **Dropped connections.** If the server closes the connection without responding, a read command
+  is retried once on a fresh connection, because a stale keep-alive connection fails the same way
+  as a crashed doveadm worker. If it fails again, the tool reports a probable worker crash. Write
+  commands are never retried.
 
 ## Security model: read this
 

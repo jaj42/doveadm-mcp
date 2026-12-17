@@ -72,7 +72,9 @@ def test_config_hides_secret_in_repr():
 # ------------------------------------------------------------------ safety
 
 
-@pytest.mark.parametrize("cmd", ["expunge", "mailboxDelete", "flagsAdd", "move", "sieveDelete", "sievePut"])
+@pytest.mark.parametrize(
+    "cmd", ["expunge", "mailboxDelete", "flagsAdd", "move", "sieveDelete", "sievePut", "ftsLookup", "ftsTokenize"]
+)
 async def test_disallowed_commands_never_reach_server(cmd):
     client, fake = make_client()
     with pytest.raises(CommandNotAllowed):
@@ -128,7 +130,7 @@ async def test_command_missing_on_server():
     client, fake = make_client()
     client.server_commands = {"fetch": {"user", "field", "query"}}
     with pytest.raises(DoveadmError, match="not available"):
-        await client.call("ftsLookup", {"user": "jaj", "query": ["x"]})
+        await client.call("sieveList", {"user": "jaj"})
     assert fake.requests == []
 
 
@@ -302,7 +304,7 @@ async def test_server_that_dies_mid_request_is_reported_clearly():
 
     client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
     with pytest.raises(DoveadmError, match="closed the connection"):
-        await client.call("ftsLookup", {"user": "jaj", "query": ["x"]})
+        await client.call("mailboxList", {"user": "jaj"})
 
 
 # ------------------------------------------------------------------ mailbox exclusion
@@ -343,16 +345,6 @@ async def test_get_message_by_name_not_scoped_but_guid_fallback_is():
     queries = [r[0][1]["query"] for r in fake.requests]
     assert queries[0] == ["mailbox", "INBOX", "uid", "7"]
     assert queries[1] == ["NOT", "mailbox", "virtual/*", "(", "uid", "7", ")"]
-
-
-async def test_fts_lookup_requires_single_mailbox():
-    client, fake = make_client(lambda c, p: [{"uid": "1"}])
-    for bad in ("", "*", "INBOX/%"):
-        with pytest.raises(DoveadmError, match="one mailbox"):
-            await ops.fts_lookup(client, bad, "body vacances")
-    assert fake.requests == []
-    await ops.fts_lookup(client, "INBOX", "body vacances")
-    assert fake.requests[0][0][1]["query"] == ["mailbox", "INBOX", "body", "vacances"]
 
 
 async def test_get_message_refuses_to_guess_between_same_named_mailboxes():
@@ -402,7 +394,7 @@ async def test_read_command_failing_twice_reports_probable_crash():
     handler, calls = flaky(2)
     client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
     with pytest.raises(DoveadmError, match="twice.*probably crashed"):
-        await client.call("ftsLookup", {"user": "jaj", "query": ["mailbox", "INBOX", "x"]})
+        await client.call("fetch", {"user": "jaj", "field": ["uid"], "query": ["mailbox", "INBOX", "ALL"]})
     assert calls["n"] == 2
 
 

@@ -25,8 +25,6 @@ TOOL_COMMANDS: dict[str, set[str]] = {
     "get_message": {"fetch"},
     "list_mailboxes": {"mailboxList"},
     "mailbox_status": {"mailboxStatus"},
-    "fts_lookup": {"ftsLookup"},
-    "fts_tokenize": {"ftsTokenize"},
     "sieve_list": {"sieveList"},
     "sieve_get": {"sieveGet"},
     "sieve_put": {"sieveList", "sieveGet", "sievePut"},
@@ -114,24 +112,6 @@ def build_server(cfg: Config, client: DoveadmClient, available: dict[str, set[st
     )
     async def mailbox_status(mask: str = "INBOX", fields: list[str] | None = None, user: U = None) -> dict[str, Any]:
         return await run(ops.mailbox_status(client, mask, fields, user))
-
-    @mcp.tool(
-        description=(
-            "Raw full-text-index lookup in one mailbox (debugging why mail is or isn't found). "
-            "May fail on some servers; search_messages does not depend on it."
-        ),
-        annotations=READ_ONLY,
-    )
-    async def fts_lookup(
-        mailbox: Annotated[str, Field(description="one mailbox name, no wildcards")],
-        query: str | list[str],
-        user: U = None,
-    ) -> dict[str, Any]:
-        return await run(ops.fts_lookup(client, mailbox, query, user))
-
-    @mcp.tool(description="Show how the full-text index tokenizes a text (debugging).", annotations=READ_ONLY)
-    async def fts_tokenize(text: str, language: str | None = None, user: U = None) -> dict[str, Any]:
-        return await run(ops.fts_tokenize(client, text, language, user))
 
     @mcp.tool(description="List Sieve filter scripts and which one is active.", annotations=READ_ONLY)
     async def sieve_list(user: U = None) -> dict[str, Any]:

@@ -24,8 +24,6 @@ READ_COMMANDS: frozenset[str] = frozenset(
         "fetch",
         "mailboxList",
         "mailboxStatus",
-        "ftsLookup",
-        "ftsTokenize",
         "sieveList",
         "sieveGet",
     }
@@ -36,7 +34,7 @@ READ_COMMANDS: frozenset[str] = frozenset(
 SIEVE_WRITE_COMMANDS: frozenset[str] = frozenset({"sievePut", "sieveActivate", "sieveDeactivate"})
 
 # Commands whose "query" parameter searches across mailboxes.
-QUERY_COMMANDS: frozenset[str] = frozenset({"search", "fetch", "ftsLookup"})
+QUERY_COMMANDS: frozenset[str] = frozenset({"search", "fetch"})
 
 
 def scope_query(tokens: list[str], exclude: tuple[str, ...]) -> list[str]:

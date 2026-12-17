@@ -319,33 +319,6 @@ async def mailbox_status(
     return out
 
 
-async def fts_lookup(
-    client: DoveadmClient, mailbox: str, query: str | list[str], user: str | None = None
-) -> dict[str, Any]:
-    # Unscoped `fts lookup` walks every mailbox and has been seen to crash doveadm
-    # (assertion box->opened), so require exactly one mailbox, without wildcards.
-    if not mailbox or any(ch in mailbox for ch in "*%"):
-        raise DoveadmError("fts_lookup needs one mailbox name, without wildcards (e.g. INBOX)")
-    tokens = ["mailbox", mailbox] + parse_query(query)
-    rows = _rows(await client.call("ftsLookup", {"user": user, "query": tokens}))
-    rows, cut = _cap_items(rows, client.config.max_output_chars)
-    out: dict[str, Any] = {"results": rows}
-    if cut:
-        out["note"] = "output truncated"
-    return out
-
-
-async def fts_tokenize(
-    client: DoveadmClient, text: str, language: str | None = None, user: str | None = None
-) -> dict[str, Any]:
-    params: dict[str, Any] = {"user": user, "text": [text]}
-    if language:
-        params["language"] = language
-    result = await client.call("ftsTokenize", params)
-    tokens = [next(iter(r.values())) for r in _rows(result) if r]
-    return {"tokens": tokens}
-
-
 async def sieve_list(client: DoveadmClient, user: str | None = None) -> dict[str, Any]:
     rows = _rows(await client.call("sieveList", {"user": user}))
     return {"scripts": rows}

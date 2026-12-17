@@ -44,6 +44,14 @@ class Fake:
         return httpx.Response(200, json=[["doveadmResponse", result, tag]])
 
 
+def unscoped(query):
+    """Strip the default `NOT mailbox virtual/* ( … )` wrapper added by the client."""
+    prefix = ["NOT", "mailbox", "virtual/*", "("]
+    if query[:4] == prefix and query[-1] == ")":
+        return query[4:-1]
+    return query
+
+
 def make_client(handler=None, **env):
     fake = Fake(handler)
     return DoveadmClient(make_config(**env), transport=httpx.MockTransport(fake)), fake
@@ -148,7 +156,7 @@ async def test_search_two_phase_sort_and_limit():
     def handler(cmd, params):
         assert cmd == "fetch"
         if "date.received.unixtime" in params["field"]:
-            assert params["query"] == ["FROM", "friend", "BODY", "Beer"]
+            assert params["query"] == ["NOT", "mailbox", "virtual/*", "(", "FROM", "friend", "BODY", "Beer", ")"]
             return meta
         return [
             {"mailbox-guid": "g2", "uid": "7", "mailbox": "Archive", "hdr.subject": "older"},
@@ -261,7 +269,7 @@ async def test_get_message_resolves_ambiguous_mailbox_name_via_guid():
     and a name-based query only ever reaches one of them. The uid pins the right one."""
 
     def handler(cmd, params):
-        q = params["query"]
+        q = unscoped(params["query"])
         if q == ["mailbox", "INBOX", "uid", "42"]:
             return []  # name lookup binds to the other INBOX
         if q == ["uid", "42"]:
@@ -297,3 +305,53 @@ async def test_server_that_dies_mid_request_is_reported_clearly():
     client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
     with pytest.raises(DoveadmError, match="closed the connection"):
         await client.call("ftsLookup", {"user": "jaj", "query": ["x"]})
+
+
+# ------------------------------------------------------------------ mailbox exclusion
+
+
+def test_scope_query_rules():
+    from doveadm_mcp.client import scope_query
+
+    assert scope_query(["BODY", "x"], ("virtual/*",)) == ["NOT", "mailbox", "virtual/*", "(", "BODY", "x", ")"]
+    # OR stays inside the parentheses, so the exclusion applies to both branches
+    assert scope_query(["a", "OR", "b"], ("v/*", "Junk")) == [
+        "NOT", "mailbox", "v/*", "NOT", "mailbox", "Junk", "(", "a", "OR", "b", ")",
+    ]  # fmt: skip
+    # an explicit mailbox key is respected (case-insensitive); mailbox-guid is not a mailbox key
+    assert scope_query(["MAILBOX", "virtual/all", "x"], ("virtual/*",)) == ["MAILBOX", "virtual/all", "x"]
+    assert scope_query(["mailbox-guid", "g", "uid", "1"], ("virtual/*",))[:3] == ["NOT", "mailbox", "virtual/*"]
+    assert scope_query(["x"], ()) == ["x"]
+
+
+def test_exclude_config():
+    assert make_config().exclude_mailboxes == ("virtual/*",)
+    assert make_config(DOVEADM_EXCLUDE_MAILBOXES="").exclude_mailboxes == ()
+    assert make_config(DOVEADM_EXCLUDE_MAILBOXES="virtual/*, Junk").exclude_mailboxes == ("virtual/*", "Junk")
+
+
+async def test_exclusion_applies_only_to_query_commands():
+    client, fake = make_client(lambda c, p: [])
+    await client.call("fetch", {"user": "jaj", "field": ["uid"], "query": ["ALL"]})
+    await client.call("mailboxStatus", {"user": "jaj", "field": ["messages"], "mailboxMask": ["*"]})
+    assert fake.requests[0][0][1]["query"] == ["NOT", "mailbox", "virtual/*", "(", "ALL", ")"]
+    assert fake.requests[1][0][1]["mailboxMask"] == ["*"]
+
+
+async def test_get_message_by_name_not_scoped_but_guid_fallback_is():
+    client, fake = make_client(lambda c, p: [])
+    with pytest.raises(DoveadmError, match="not found"):
+        await ops.get_message(client, 7, mailbox="INBOX")
+    queries = [r[0][1]["query"] for r in fake.requests]
+    assert queries[0] == ["mailbox", "INBOX", "uid", "7"]
+    assert queries[1] == ["NOT", "mailbox", "virtual/*", "(", "uid", "7", ")"]
+
+
+async def test_fts_lookup_requires_single_mailbox():
+    client, fake = make_client(lambda c, p: [{"uid": "1"}])
+    for bad in ("", "*", "INBOX/%"):
+        with pytest.raises(DoveadmError, match="one mailbox"):
+            await ops.fts_lookup(client, bad, "body vacances")
+    assert fake.requests == []
+    await ops.fts_lookup(client, "INBOX", "body vacances")
+    assert fake.requests[0][0][1]["query"] == ["mailbox", "INBOX", "body", "vacances"]

@@ -116,11 +116,18 @@ def build_server(cfg: Config, client: DoveadmClient, available: dict[str, set[st
         return await run(ops.mailbox_status(client, mask, fields, user))
 
     @mcp.tool(
-        description="Raw full-text-index lookup for a search query (debugging why mail is or isn't found).",
+        description=(
+            "Raw full-text-index lookup in one mailbox (debugging why mail is or isn't found). "
+            "May fail on some servers; search_messages does not depend on it."
+        ),
         annotations=READ_ONLY,
     )
-    async def fts_lookup(query: str | list[str], user: U = None) -> dict[str, Any]:
-        return await run(ops.fts_lookup(client, query, user))
+    async def fts_lookup(
+        mailbox: Annotated[str, Field(description="one mailbox name, no wildcards")],
+        query: str | list[str],
+        user: U = None,
+    ) -> dict[str, Any]:
+        return await run(ops.fts_lookup(client, mailbox, query, user))
 
     @mcp.tool(description="Show how the full-text index tokenizes a text (debugging).", annotations=READ_ONLY)
     async def fts_tokenize(text: str, language: str | None = None, user: U = None) -> dict[str, Any]:

@@ -38,6 +38,7 @@ class Config:
     max_results: int = 50
     max_body_chars: int = 20000
     max_output_chars: int = 60000
+    exclude_mailboxes: tuple[str, ...] = ("virtual/*",)
 
     @property
     def default_user(self) -> str:
@@ -65,6 +66,11 @@ class Config:
         if ca_file and verify:
             verify = ca_file
 
+        raw_exclude = env.get("DOVEADM_EXCLUDE_MAILBOXES")
+        exclude = (
+            ("virtual/*",) if raw_exclude is None else tuple(p.strip() for p in raw_exclude.split(",") if p.strip())
+        )
+
         return cls(
             url=url,
             api_key=api_key,
@@ -76,4 +82,5 @@ class Config:
             max_results=_int(env, "DOVEADM_MAX_RESULTS", 50),
             max_body_chars=_int(env, "DOVEADM_MAX_BODY_CHARS", 20000),
             max_output_chars=_int(env, "DOVEADM_MAX_OUTPUT_CHARS", 60000),
+            exclude_mailboxes=exclude,
         )

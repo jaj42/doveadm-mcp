@@ -35,6 +35,27 @@ READ_COMMANDS: frozenset[str] = frozenset(
 # Deliberately no sieveDelete / sieveRename.
 SIEVE_WRITE_COMMANDS: frozenset[str] = frozenset({"sievePut", "sieveActivate", "sieveDeactivate"})
 
+# Commands whose "query" parameter searches across mailboxes.
+QUERY_COMMANDS: frozenset[str] = frozenset({"search", "fetch", "ftsLookup"})
+
+
+def scope_query(tokens: list[str], exclude: tuple[str, ...]) -> list[str]:
+    """Keep excluded mailboxes (default virtual/*) out of queries that don't name a mailbox.
+
+    Searching every mailbox also opens virtual ones, which duplicate real mail and, on some
+    servers, fail FTS indexing and make the whole command fail. doveadm checks mailbox keys
+    before opening a mailbox, so `NOT mailbox virtual/*` means those are never opened. A query
+    that names a mailbox itself (`mailbox X`) is left alone, so virtual mailboxes stay
+    reachable when asked for explicitly.
+    """
+    if not exclude or any(t.lower() == "mailbox" for t in tokens):
+        return tokens
+    scoped: list[str] = []
+    for pattern in exclude:
+        scoped += ["NOT", "mailbox", pattern]
+    return scoped + ["("] + tokens + [")"]
+
+
 EXIT_CODES: dict[int, str] = {
     2: "mailbox changed during the operation",
     64: "invalid parameters",
@@ -126,6 +147,8 @@ class DoveadmClient:
         if "user" not in params:
             raise DoveadmError("internal error: every command must name a user")
         params = {**params, "user": self.resolve_user(params["user"])}
+        if command in QUERY_COMMANDS and isinstance(params.get("query"), list):
+            params["query"] = scope_query(params["query"], self.config.exclude_mailboxes)
 
         tag = f"t{next(self._tags)}"
         payload = [[command, params, tag]]

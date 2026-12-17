@@ -13,7 +13,7 @@ same as `doveadm search` / `doveadm fetch` on the mail server.
 | `get_message(uid, mailbox \| mailbox_guid, part, offset)` | `fetch` | `text` = decoded headers + plain body + attachment list; `headers`; `raw`; paged |
 | `list_mailboxes(mask)` | `mailboxList` | |
 | `mailbox_status(mask, fields)` | `mailboxStatus` | messages, unseen, vsize, … |
-| `fts_lookup(query)` / `fts_tokenize(text)` | `ftsLookup` / `ftsTokenize` | FTS debugging |
+| `fts_lookup(mailbox, query)` / `fts_tokenize(text)` | `ftsLookup` / `ftsTokenize` | FTS debugging; `fts_lookup` needs one mailbox, no wildcards |
 | `sieve_list()` / `sieve_get(name)` | `sieveList` / `sieveGet` | |
 | `sieve_put`, `sieve_activate`, `sieve_deactivate` | `sievePut` … | **only with `DOVEADM_ALLOW_SIEVE_WRITE=1`** |
 
@@ -36,6 +36,7 @@ At startup the server GETs the API's command list and hides tools whose commands
 | `DOVEADM_MAX_RESULTS` | `50` | search result cap |
 | `DOVEADM_MAX_BODY_CHARS` | `20000` | `get_message` page size |
 | `DOVEADM_MAX_OUTPUT_CHARS` | `60000` | overall cap for list-like results |
+| `DOVEADM_EXCLUDE_MAILBOXES` | `virtual/*` | comma-separated patterns kept out of queries that name no mailbox; empty = none |
 
 ## Dovecot 2.3 server setup
 
@@ -61,6 +62,14 @@ Firewall port 8080 so only the Hermes host can reach it.
 
 ## Known server behaviours
 
+- **Virtual mailboxes are excluded by default.** A query that names no mailbox runs over every mailbox,
+  including virtual ones (`virtual/all`, `virtual/unread`). Those repeat real messages, and on at least
+  one server they fail FTS indexing (`FTS transaction commit failed`), which makes the whole doveadm
+  command fail. So `search`, `fetch` and `ftsLookup` queries without a `mailbox` key are sent as
+  `NOT mailbox virtual/* ( <query> )`. doveadm never opens the excluded mailboxes. To search a
+  virtual mailbox, name it: `mailbox virtual/unread FROM alice`.
+- **Unscoped `doveadm fts lookup` can panic** (`assertion failed: (box->opened)`), so `fts_lookup`
+  needs exactly one mailbox.
 - **A mailbox name is not unique.** A server with several namespaces (or a secondary/shared
   account) can expose more than one mailbox called `INBOX`; a name-based query only reaches one of
   them. `get_message` therefore falls back to resolving `(name, uid)` to mailbox GUIDs and retries

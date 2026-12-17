@@ -273,13 +273,11 @@ async def test_get_message_resolves_ambiguous_mailbox_name_via_guid():
         if q == ["mailbox", "INBOX", "uid", "42"]:
             return []  # name lookup binds to the other INBOX
         if q == ["uid", "42"]:
+            # the INBOX the name resolves to has no uid 42, so only the other one is listed
             return [
-                {"mailbox": "INBOX", "mailbox-guid": "g-other"},
                 {"mailbox": "INBOX", "mailbox-guid": "g-right"},
                 {"mailbox": "electrolab", "mailbox-guid": "g-lab"},
             ]
-        if q == ["mailbox-guid", "g-other", "uid", "42"]:
-            return []
         if q == ["mailbox-guid", "g-right", "uid", "42"]:
             return [{"mailbox": "INBOX", "text": RAW}]
         return []
@@ -355,3 +353,62 @@ async def test_fts_lookup_requires_single_mailbox():
     assert fake.requests == []
     await ops.fts_lookup(client, "INBOX", "body vacances")
     assert fake.requests[0][0][1]["query"] == ["mailbox", "INBOX", "body", "vacances"]
+
+
+async def test_get_message_refuses_to_guess_between_same_named_mailboxes():
+    def handler(cmd, params):
+        q = unscoped(params["query"])
+        if q == ["uid", "42"]:
+            return [
+                {"mailbox": "INBOX", "mailbox-guid": "g-a"},
+                {"mailbox": "INBOX", "mailbox-guid": "g-b"},
+                {"mailbox": "INBOX", "mailbox-guid": "g-a"},
+            ]
+        if q[:1] == ["mailbox-guid"]:
+            return [{"mailbox": "INBOX", "text": RAW}]  # both would "succeed"
+        return []
+
+    client, fake = make_client(handler)
+    with pytest.raises(DoveadmError, match="ambiguous.*g-a, g-b"):
+        await ops.get_message(client, 42, mailbox="INBOX")
+    assert all(unscoped(r[0][1]["query"])[:1] != ["mailbox-guid"] for r in fake.requests)
+
+
+# ------------------------------------------------------------------ dropped connections
+
+
+def flaky(failures):
+    """Transport that drops the first `failures` POSTs, then answers normally."""
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response")
+        tag = json.loads(request.content)[0][2]
+        return httpx.Response(200, json=[["doveadmResponse", [{"mailbox": "INBOX"}], tag]])
+
+    return handler, calls
+
+
+async def test_read_command_retried_once_after_stale_connection():
+    handler, calls = flaky(1)
+    client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
+    assert await client.call("mailboxList", {"user": "jaj"}) == [{"mailbox": "INBOX"}]
+    assert calls["n"] == 2
+
+
+async def test_read_command_failing_twice_reports_probable_crash():
+    handler, calls = flaky(2)
+    client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
+    with pytest.raises(DoveadmError, match="twice.*probably crashed"):
+        await client.call("ftsLookup", {"user": "jaj", "query": ["mailbox", "INBOX", "x"]})
+    assert calls["n"] == 2
+
+
+async def test_write_command_never_retried():
+    handler, calls = flaky(1)
+    client = DoveadmClient(make_config(DOVEADM_ALLOW_SIEVE_WRITE="1"), transport=httpx.MockTransport(handler))
+    with pytest.raises(DoveadmError, match="closed the connection without responding\\. "):
+        await client.call("sieveActivate", {"user": "jaj", "scriptname": "main"})
+    assert calls["n"] == 1

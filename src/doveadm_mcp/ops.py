@@ -210,7 +210,7 @@ def extract_text(raw_message: str) -> dict[str, Any]:
     return {"headers": headers, "body": body_text, "attachments": attachments}
 
 
-async def _fetch_rows(client: DoveadmClient, uid: int, query: list[str], field: str, user: str | None):
+async def _fetch_rows(client: DoveadmClient, query: list[str], field: str, user: str | None):
     return _rows(await client.call("fetch", {"user": user, "field": ["mailbox", field], "query": query}))
 
 
@@ -227,7 +227,8 @@ async def _mailbox_guids(client: DoveadmClient, uid: int, mailbox: str, user: st
             "fetch", {"user": user, "field": ["mailbox", "mailbox-guid"], "query": ["uid", str(int(uid))]}
         )
     )
-    return [str(r["mailbox-guid"]) for r in rows if str(r.get("mailbox")) == mailbox and r.get("mailbox-guid")]
+    guids = [str(r["mailbox-guid"]) for r in rows if str(r.get("mailbox")) == mailbox and r.get("mailbox-guid")]
+    return list(dict.fromkeys(guids))
 
 
 async def get_message(
@@ -247,15 +248,22 @@ async def get_message(
     field = "hdr" if part == "headers" else "text"
     resolved_by_guid = False
     if mailbox_guid:
-        rows = await _fetch_rows(client, uid, ["mailbox-guid", mailbox_guid, "uid", str(uid)], field, user)
+        rows = await _fetch_rows(client, ["mailbox-guid", mailbox_guid, "uid", str(uid)], field, user)
     else:
-        rows = await _fetch_rows(client, uid, ["mailbox", mailbox, "uid", str(uid)], field, user)
+        rows = await _fetch_rows(client, ["mailbox", mailbox, "uid", str(uid)], field, user)
         if not rows:
-            for guid in await _mailbox_guids(client, uid, mailbox, user):
-                rows = await _fetch_rows(client, uid, ["mailbox-guid", guid, "uid", str(uid)], field, user)
-                if rows:
-                    resolved_by_guid = True
-                    break
+            # UIDs are only unique within one mailbox: if several same-named mailboxes hold this
+            # uid, they are different messages, and picking one would silently return the wrong mail.
+            guids = await _mailbox_guids(client, uid, mailbox, user)
+            if len(guids) > 1:
+                raise DoveadmError(
+                    f"mailbox name {mailbox!r} is ambiguous: uid {uid} exists in {len(guids)} mailboxes "
+                    f"with that name (mailbox_guid {', '.join(guids)}). Call again with mailbox_guid, "
+                    "as returned by search_messages."
+                )
+            if guids:
+                rows = await _fetch_rows(client, ["mailbox-guid", guids[0], "uid", str(uid)], field, user)
+                resolved_by_guid = bool(rows)
     if not rows:
         raise DoveadmError("message not found")
     row = rows[0]

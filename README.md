@@ -72,13 +72,17 @@ Firewall port 8080 so only the Hermes host can reach it.
   needs exactly one mailbox.
 - **A mailbox name is not unique.** A server with several namespaces (or a secondary/shared
   account) can expose more than one mailbox called `INBOX`; a name-based query only reaches one of
-  them. `get_message` therefore falls back to resolving `(name, uid)` to mailbox GUIDs and retries
-  each candidate (`resolved_by: mailbox_guid` in the result). Passing `mailbox_guid` (returned by
-  `search_messages`) avoids the extra round-trips entirely — prefer it.
+  them. If the name-based lookup finds nothing, `get_message` looks up which mailboxes with that
+  name hold the uid. If exactly one does, it reads the message from there (`resolved_by:
+  mailbox_guid` in the result). If several do, those are different messages (uids are only
+  unique within one mailbox), so it returns an "ambiguous" error listing the GUIDs and does not
+  guess. Passing `mailbox_guid` (returned by `search_messages`) avoids all of this; prefer it.
 - **`ftsLookup` / `ftsTokenize` can kill the doveadm worker.** On at least one production server the
-  HTTP API advertises both commands but closes the connection without responding. The tools report
-  this as a clear error; the full-text *index* itself is fine, so `search_messages` with `BODY`/
-  `TEXT` still works.
+  HTTP API advertises both commands but closes the connection without responding. A read command
+  whose connection drops is retried once on a fresh connection, because a stale keep-alive
+  connection fails the same way. If it fails again, the tool reports a probable worker crash.
+  Write commands are never retried. The full-text *index* itself is fine, so `search_messages`
+  with `BODY`/`TEXT` still works.
 
 ## Security model: read this
 

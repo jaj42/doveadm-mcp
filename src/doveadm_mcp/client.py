@@ -153,20 +153,34 @@ class DoveadmClient:
         tag = f"t{next(self._tags)}"
         payload = [[command, params, tag]]
         log.debug("doveadm %s %s", command, {k: v for k, v in params.items() if k != "file"})
-        try:
-            resp = await self._http.post(self.config.url, json=payload)
-        except httpx.TimeoutException as exc:
-            raise DoveadmError(f"doveadm {command}: request timed out") from exc
-        except httpx.RemoteProtocolError as exc:
-            raise DoveadmError(
-                f"doveadm {command}: the server closed the connection without responding. "
-                f"The {command!r} command is advertised but appears to be broken on this Dovecot "
-                f"(its worker dies mid-request); other commands are unaffected."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise DoveadmError(f"doveadm {command}: connection failed ({type(exc).__name__})") from exc
+        resp = await self._post(command, payload)
         self._raise_http(resp, command)
         return self._parse(resp, command, tag)
+
+    async def _post(self, command: str, payload: Any) -> httpx.Response:
+        # A "closed without responding" error has two causes: a pooled keep-alive connection the
+        # server already closed (harmless, a retry works) or the doveadm worker crashing on this
+        # command. Read commands are retried once on a fresh connection to tell the two apart.
+        # Write commands are never retried.
+        attempts = 2 if command in READ_COMMANDS else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return await self._http.post(self.config.url, json=payload)
+            except httpx.RemoteProtocolError as exc:
+                if attempt < attempts:
+                    log.info("doveadm %s: connection closed without response, retrying once", command)
+                    continue
+                raise DoveadmError(
+                    f"doveadm {command}: the server closed the connection without responding"
+                    + (" twice" if attempts > 1 else "")
+                    + ". The doveadm worker probably crashed on this command (check the Dovecot log "
+                    "for a panic); other commands may still work."
+                ) from exc
+            except httpx.TimeoutException as exc:
+                raise DoveadmError(f"doveadm {command}: request timed out") from exc
+            except httpx.HTTPError as exc:
+                raise DoveadmError(f"doveadm {command}: connection failed ({type(exc).__name__})") from exc
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _raise_http(resp: httpx.Response, command: str = "discover") -> None:

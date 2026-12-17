@@ -254,3 +254,46 @@ def test_server_hides_tools_missing_on_dovecot():
     cfg = make_config()
     names = tool_names(build_server(cfg, DoveadmClient(cfg), available={"fetch": set(), "mailboxList": set()}))
     assert names == {"search_messages", "get_message", "list_mailboxes"}
+
+
+async def test_get_message_resolves_ambiguous_mailbox_name_via_guid():
+    """A mailbox *name* is not unique: two mailboxes can both be called INBOX (namespaces),
+    and a name-based query only ever reaches one of them. The uid pins the right one."""
+
+    def handler(cmd, params):
+        q = params["query"]
+        if q == ["mailbox", "INBOX", "uid", "42"]:
+            return []  # name lookup binds to the other INBOX
+        if q == ["uid", "42"]:
+            return [
+                {"mailbox": "INBOX", "mailbox-guid": "g-other"},
+                {"mailbox": "INBOX", "mailbox-guid": "g-right"},
+                {"mailbox": "electrolab", "mailbox-guid": "g-lab"},
+            ]
+        if q == ["mailbox-guid", "g-other", "uid", "42"]:
+            return []
+        if q == ["mailbox-guid", "g-right", "uid", "42"]:
+            return [{"mailbox": "INBOX", "text": RAW}]
+        return []
+
+    client, _ = make_client(handler)
+    res = await ops.get_message(client, 42, mailbox="INBOX")
+    assert res["headers"]["Subject"] == "Bière"
+    assert res["resolved_by"] == "mailbox_guid"
+
+
+async def test_get_message_name_lookup_needs_no_fallback_when_unambiguous():
+    client, fake = make_client(lambda c, p: [{"mailbox": "INBOX", "text": RAW}])
+    res = await ops.get_message(client, 42, mailbox="INBOX")
+    assert res["headers"]["Subject"] == "Bière"
+    assert "resolved_by" not in res
+    assert len(fake.requests) == 1  # no extra round-trip
+
+
+async def test_server_that_dies_mid_request_is_reported_clearly():
+    def handler(request):
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response")
+
+    client = DoveadmClient(make_config(), transport=httpx.MockTransport(handler))
+    with pytest.raises(DoveadmError, match="closed the connection"):
+        await client.call("ftsLookup", {"user": "jaj", "query": ["x"]})

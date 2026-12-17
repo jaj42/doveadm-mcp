@@ -134,6 +134,12 @@ class DoveadmClient:
             resp = await self._http.post(self.config.url, json=payload)
         except httpx.TimeoutException as exc:
             raise DoveadmError(f"doveadm {command}: request timed out") from exc
+        except httpx.RemoteProtocolError as exc:
+            raise DoveadmError(
+                f"doveadm {command}: the server closed the connection without responding. "
+                f"The {command!r} command is advertised but appears to be broken on this Dovecot "
+                f"(its worker dies mid-request); other commands are unaffected."
+            ) from exc
         except httpx.HTTPError as exc:
             raise DoveadmError(f"doveadm {command}: connection failed ({type(exc).__name__})") from exc
         self._raise_http(resp, command)

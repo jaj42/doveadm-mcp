@@ -59,6 +59,18 @@ curl -s -H "Authorization: X-Dovecot-API $(printf %s "$KEY" | base64)" https://m
 
 Firewall port 8080 so only the Hermes host can reach it.
 
+## Known server behaviours
+
+- **A mailbox name is not unique.** A server with several namespaces (or a secondary/shared
+  account) can expose more than one mailbox called `INBOX`; a name-based query only reaches one of
+  them. `get_message` therefore falls back to resolving `(name, uid)` to mailbox GUIDs and retries
+  each candidate (`resolved_by: mailbox_guid` in the result). Passing `mailbox_guid` (returned by
+  `search_messages`) avoids the extra round-trips entirely — prefer it.
+- **`ftsLookup` / `ftsTokenize` can kill the doveadm worker.** On at least one production server the
+  HTTP API advertises both commands but closes the connection without responding. The tools report
+  this as a clear error; the full-text *index* itself is fine, so `search_messages` with `BODY`/
+  `TEXT` still works.
+
 ## Security model: read this
 
 The doveadm API key can run **any** doveadm command (expunge, mailbox delete, …). The read-only

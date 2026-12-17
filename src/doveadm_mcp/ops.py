@@ -210,6 +210,26 @@ def extract_text(raw_message: str) -> dict[str, Any]:
     return {"headers": headers, "body": body_text, "attachments": attachments}
 
 
+async def _fetch_rows(client: DoveadmClient, uid: int, query: list[str], field: str, user: str | None):
+    return _rows(await client.call("fetch", {"user": user, "field": ["mailbox", field], "query": query}))
+
+
+async def _mailbox_guids(client: DoveadmClient, uid: int, mailbox: str, user: str | None) -> list[str]:
+    """Candidate mailbox GUIDs for (name, uid).
+
+    A mailbox *name* is not unique: a server with several namespaces (or a shared/secondary
+    account) can expose more than one mailbox called e.g. "INBOX", and a name-based query only
+    ever reaches one of them. Look the uid up globally and keep the GUIDs whose mailbox name
+    matches, so the caller can retry each.
+    """
+    rows = _rows(
+        await client.call(
+            "fetch", {"user": user, "field": ["mailbox", "mailbox-guid"], "query": ["uid", str(int(uid))]}
+        )
+    )
+    return [str(r["mailbox-guid"]) for r in rows if str(r.get("mailbox")) == mailbox and r.get("mailbox-guid")]
+
+
 async def get_message(
     client: DoveadmClient,
     uid: int,
@@ -223,16 +243,27 @@ async def get_message(
         raise DoveadmError(f"part must be one of {MESSAGE_PARTS}")
     if bool(mailbox) == bool(mailbox_guid):
         raise DoveadmError("give exactly one of mailbox or mailbox_guid")
-    query = ["mailbox-guid", mailbox_guid] if mailbox_guid else ["mailbox", mailbox]
-    query += ["uid", str(int(uid))]
+    uid = int(uid)
     field = "hdr" if part == "headers" else "text"
-    rows = _rows(await client.call("fetch", {"user": user, "field": ["mailbox", field], "query": query}))
+    resolved_by_guid = False
+    if mailbox_guid:
+        rows = await _fetch_rows(client, uid, ["mailbox-guid", mailbox_guid, "uid", str(uid)], field, user)
+    else:
+        rows = await _fetch_rows(client, uid, ["mailbox", mailbox, "uid", str(uid)], field, user)
+        if not rows:
+            for guid in await _mailbox_guids(client, uid, mailbox, user):
+                rows = await _fetch_rows(client, uid, ["mailbox-guid", guid, "uid", str(uid)], field, user)
+                if rows:
+                    resolved_by_guid = True
+                    break
     if not rows:
         raise DoveadmError("message not found")
     row = rows[0]
     raw = str(row.get(field, ""))
 
-    result: dict[str, Any] = {"mailbox": row.get("mailbox", mailbox), "uid": int(uid), "part": part}
+    result: dict[str, Any] = {"mailbox": row.get("mailbox", mailbox), "uid": uid, "part": part}
+    if resolved_by_guid:
+        result["resolved_by"] = "mailbox_guid"
     if part == "text":
         parsed = extract_text(raw)
         result["headers"] = parsed["headers"]
